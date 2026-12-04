@@ -329,11 +329,12 @@
                     <h2 class="text-xs font-bold uppercase tracking-wider text-kitchen-text flex items-center gap-1.5">
                         <i data-lucide="calendar" class="w-4 h-4 text-kitchen-secondary"></i>
                         <span>Weekly Schedule</span>
+                        <span id="cal-source-badge" class="hidden text-[10px] font-semibold px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-400 border border-emerald-500/30">Private Cal Live</span>
                     </h2>
                     <div class="flex items-center gap-1.5">
-                        <button onclick="openModal('modal-calendar-link')" class="px-2.5 py-1 rounded-lg bg-kitchen-bg hover:bg-kitchen-border border border-kitchen-border text-[11px] font-semibold text-kitchen-secondary transition flex items-center gap-1">
-                            <i data-lucide="link" class="w-3 h-3"></i>
-                            <span>Google Cal</span>
+                        <button onclick="openCalendarModal()" class="px-2.5 py-1 rounded-lg bg-kitchen-bg hover:bg-kitchen-border border border-kitchen-border text-[11px] font-semibold text-kitchen-secondary transition flex items-center gap-1">
+                            <i data-lucide="lock" class="w-3 h-3"></i>
+                            <span>Private Cal</span>
                         </button>
                         <button onclick="openModal('modal-add-event')" class="px-2.5 py-1 rounded-lg bg-kitchen-accent/15 hover:bg-kitchen-accent/25 border border-kitchen-accent/30 text-[11px] font-bold text-kitchen-accent transition flex items-center gap-1">
                             <i data-lucide="plus" class="w-3 h-3"></i>
@@ -342,13 +343,13 @@
                     </div>
                 </div>
 
-                <!-- Embedded Google Calendar Frame (Visible when URL is linked) -->
+                <!-- Embedded Google Calendar Frame (Fallback if public embed URL is used) -->
                 <div id="google-cal-embed-wrapper" class="hidden flex-1 flex flex-col min-h-0">
                     <iframe id="google-cal-iframe" src="" class="w-full flex-1 rounded-xl border border-kitchen-border bg-white" frameborder="0" scrolling="no"></iframe>
-                    <button onclick="unlinkGoogleCalendar()" class="mt-2 text-[11px] text-kitchen-muted hover:text-red-400 self-end">Switch back to Quick List</button>
+                    <button onclick="unlinkGoogleCalendar()" class="mt-2 text-[11px] text-kitchen-muted hover:text-red-400 self-end">Switch back to Native Schedule</button>
                 </div>
 
-                <!-- Native Synced Weekly Events List -->
+                <!-- Native Synced Weekly Events List (Combines Private Google Cal + Kitchen Events) -->
                 <div id="native-schedule-wrapper" class="flex-1 overflow-y-auto space-y-2 pr-1">
                     <!-- Populated by JS -->
                 </div>
@@ -618,24 +619,7 @@
                     <button type="button" onclick="toggleDriveScriptBox()" class="text-xs font-semibold text-kitchen-secondary hover:underline">
                         View Apps Script ▾
                     </button>
-                </div>
-                <div class="flex gap-2">
-                    <input id="settings-drive-url-input" type="url" placeholder="Paste Google Apps Script Web App URL..." class="flex-1 bg-kitchen-bg border border-kitchen-border rounded-xl px-3.5 py-2.5 text-sm text-kitchen-text placeholder-kitchen-muted focus:outline-none focus:border-kitchen-secondary">
-                    <button onclick="saveDriveSyncUrl()" style="background-color: var(--accent-secondary);" class="px-4 py-2.5 rounded-xl text-sm font-bold text-slate-950 hover:opacity-90 transition">
-                        Link Drive
-                    </button>
-                </div>
-                <p class="text-[11px] text-kitchen-muted">Create a Google Sheet inside <strong>My Drive\David Apps and Websites\KitchenOS</strong>, paste the script in <em>Extensions → Apps Script</em>, and deploy as Web App.</p>
-
-                <!-- Collapsible Apps Script Code Box -->
-                <div id="drive-script-box" class="hidden space-y-2 pt-1">
-                    <div class="flex items-center justify-between">
-                        <span class="text-[11px] font-semibold text-kitchen-secondary">Apps Script (Auto-creates Recipes & Groceries tabs)</span>
-                        <button type="button" onclick="copyDriveAppsScript()" class="px-2.5 py-1 rounded-lg bg-kitchen-bg border border-kitchen-border text-[11px] font-bold text-kitchen-text hover:border-kitchen-accent transition">
-                            Copy Script
-                        </button>
-                    </div>
-                    <textarea id="drive-apps-script-code" readonly rows="6" class="w-full bg-kitchen-bg border border-kitchen-border rounded-xl p-2.5 font-mono text-[11px] text-kitchen-muted focus:outline-none">function doGet() {
+                    <textarea id="drive-apps-script-code" readonly rows="6" class="w-full bg-kitchen-bg border border-kitchen-border rounded-xl p-2.5 font-mono text-[11px] text-kitchen-muted focus:outline-none">function doGet(e) {
   var ss = SpreadsheetApp.getActiveSpreadsheet();
   function readSheet(name) {
     var sh = ss.getSheetByName(name);
@@ -648,9 +632,26 @@
       return obj;
     });
   }
+  var calEvents = [];
+  try {
+    var now = new Date();
+    var twoWeeks = new Date(now.getTime() + 14 * 24 * 60 * 60 * 1000);
+    var cal = CalendarApp.getDefaultCalendar();
+    if (cal) {
+      calEvents = cal.getEvents(now, twoWeeks).map(function(ev) {
+        return {
+          id: 'gcal-' + ev.getId() + '-' + ev.getStartTime().getTime(),
+          title: ev.getTitle(),
+          start: ev.getStartTime().toISOString(),
+          allDay: ev.isAllDayEvent()
+        };
+      });
+    }
+  } catch (err) {}
   return ContentService.createTextOutput(JSON.stringify({
     recipes: readSheet('Recipes'),
-    groceries: readSheet('Groceries')
+    groceries: readSheet('Groceries'),
+    calendarEvents: calEvents
   })).setMimeType(ContentService.MimeType.JSON);
 }
 
@@ -675,19 +676,61 @@ function doPost(e) {
   }
   return ContentService.createTextOutput(JSON.stringify({ ok: true })).setMimeType(ContentService.MimeType.JSON);
 }</textarea>
+                    <button type="button" onclick="copyDriveAppsScript()" class="w-full py-2 rounded-xl bg-kitchen-bg hover:bg-kitchen-border border border-kitchen-border text-xs font-bold text-kitchen-secondary transition">
+                        Copy Apps Script
+                    </button>
+                </div>
+                <div class="flex gap-2">
+                    <input id="settings-drive-url-input" type="url" placeholder="Paste Apps Script Web App URL (https://script.google.com/...)" class="flex-1 bg-kitchen-bg border border-kitchen-border rounded-xl px-3.5 py-2.5 text-sm text-kitchen-text placeholder-kitchen-muted focus:outline-none focus:border-kitchen-secondary">
+                    <button onclick="saveDriveSyncUrl()" style="background-color: var(--accent-secondary);" class="px-4 py-2.5 rounded-xl text-sm font-bold text-slate-950 hover:opacity-90 transition">
+                        Link Drive
+                    </button>
                 </div>
             </div>
 
-            <!-- 1-Click Transfer to iPad Pro -->
+            <!-- 1-Click iPad Setup Transfer Link -->
             <div class="pt-3 border-t border-kitchen-border flex items-center justify-between gap-3">
                 <div>
-                    <div class="text-xs font-bold text-kitchen-text">Set up on computer?</div>
-                    <div class="text-[11px] text-kitchen-muted">Copy a magic link with your keys & theme to open on your iPad</div>
+                    <div class="text-xs font-bold text-kitchen-text">Transfer Setup to iPad Pro</div>
+                    <div class="text-[11px] text-kitchen-muted">Copies a link with your keys & Drive URL to open on your iPad</div>
                 </div>
-                <button type="button" onclick="copyIpadSetupLink()" class="px-3.5 py-2 rounded-xl bg-kitchen-bg hover:bg-kitchen-border border border-kitchen-border text-xs font-bold text-kitchen-secondary flex items-center gap-1.5 shrink-0 transition">
+                <button onclick="copyIpadSetupLink()" class="px-3.5 py-2 rounded-xl bg-kitchen-bg hover:bg-kitchen-border border border-kitchen-border text-xs font-bold text-kitchen-secondary shrink-0 transition flex items-center gap-1.5">
                     <i data-lucide="share" class="w-3.5 h-3.5"></i>
                     <span>Copy iPad Link</span>
                 </button>
+            </div>
+        </div>
+    </div>
+
+    <!-- ==================== MODAL 6: LINK PRIVATE GOOGLE CALENDAR ==================== -->
+    <div id="modal-calendar-link" class="hidden fixed inset-0 z-50 bg-black/75 backdrop-blur-sm items-center justify-center p-4">
+        <div class="kitchen-panel rounded-3xl max-w-md w-full p-6 space-y-4">
+            <div class="flex items-center justify-between">
+                <h3 class="text-lg font-extrabold text-kitchen-text flex items-center gap-2">
+                    <i data-lucide="lock" class="w-4 h-4 text-emerald-400"></i>
+                    <span>Private Google Calendar Sync</span>
+                </h3>
+                <button onclick="closeModal('modal-calendar-link')" class="text-kitchen-muted hover:text-kitchen-text">
+                    <i data-lucide="x" class="w-4 h-4"></i>
+                </button>
+            </div>
+            <div class="p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/25 text-xs text-kitchen-text space-y-1">
+                <div class="font-bold text-emerald-400">100% Private — No Public Sharing Needed!</div>
+                <p class="text-kitchen-muted">Once your Google Drive Sheet is linked in <strong>Options</strong>, the updated Apps Script automatically reads your private Google Calendar for the next 14 days.</p>
+            </div>
+            <div class="space-y-1.5">
+                <label class="text-[11px] font-bold uppercase tracking-wider text-kitchen-muted">Optional: Secret Address in iCal Format (.ics)</label>
+                <input id="google-cal-url-input" type="url" placeholder="https://calendar.google.com/calendar/ical/.../private-.../basic.ics" class="w-full bg-kitchen-bg border border-kitchen-border rounded-xl px-3.5 py-2.5 text-sm text-kitchen-text">
+                <p class="text-[11px] text-kitchen-muted">Found in Google Calendar → <em>Settings → Secret address in iCal format</em>.</p>
+            </div>
+            <div class="flex justify-between items-center gap-2 pt-2">
+                <button onclick="refreshPrivateCalendar()" class="px-3 py-2 rounded-xl bg-kitchen-bg border border-kitchen-border text-xs font-semibold text-kitchen-secondary hover:border-kitchen-secondary transition">
+                    Sync Now
+                </button>
+                <div class="flex gap-2">
+                    <button onclick="closeModal('modal-calendar-link')" class="px-4 py-2 rounded-xl text-xs font-semibold text-kitchen-muted">Cancel</button>
+                    <button onclick="saveGoogleCalendarUrl()" style="background-color: var(--accent-secondary);" class="px-4 py-2 rounded-xl text-xs font-bold text-slate-950">Save Link</button>
+                </div>
             </div>
         </div>
     </div>
@@ -716,21 +759,6 @@ function doPost(e) {
             <div class="flex justify-end gap-2 pt-2">
                 <button onclick="closeModal('modal-add-event')" class="px-4 py-2 rounded-xl text-xs font-semibold text-kitchen-muted">Cancel</button>
                 <button onclick="saveNewScheduleEvent()" style="background-color: var(--accent-primary);" class="btn-primary-text px-4 py-2 rounded-xl text-xs font-bold text-white">Add Event</button>
-            </div>
-        </div>
-    </div>
-
-    <!-- ==================== MODAL 6: LINK GOOGLE CALENDAR ==================== -->
-    <div id="modal-calendar-link" class="hidden fixed inset-0 z-50 bg-black/75 backdrop-blur-sm items-center justify-center p-4">
-        <div class="kitchen-panel rounded-3xl max-w-md w-full p-6 space-y-4">
-            <h3 class="text-lg font-extrabold text-kitchen-text">Link Live Google Calendar</h3>
-            <p class="text-xs text-kitchen-muted leading-relaxed">
-                Open Google Calendar on a computer → <strong>Settings → Integrate calendar → Public URL to this calendar</strong> (or Embed URL) and paste it below:
-            </p>
-            <input id="google-cal-url-input" type="url" placeholder="https://calendar.google.com/calendar/embed?src=..." class="w-full bg-kitchen-bg border border-kitchen-border rounded-xl px-3.5 py-2.5 text-sm text-kitchen-text">
-            <div class="flex justify-end gap-2 pt-2">
-                <button onclick="closeModal('modal-calendar-link')" class="px-4 py-2 rounded-xl text-xs font-semibold text-kitchen-muted">Cancel</button>
-                <button onclick="saveGoogleCalendarUrl()" style="background-color: var(--accent-secondary);" class="px-4 py-2 rounded-xl text-xs font-bold text-slate-950">Save Calendar</button>
             </div>
         </div>
     </div>
@@ -815,6 +843,7 @@ function doPost(e) {
         // App State
         let recipes = [...DEFAULT_RECIPES];
         let scheduleEvents = [...DEFAULT_EVENTS];
+        let privateCalEvents = [];
         let groceries = [...DEFAULT_GROCERIES];
         let spotlightRecipeId = 'starter-tacos';
         let currentCookRecipeId = null;
@@ -1105,6 +1134,28 @@ function doPost(e) {
                         checked: g.checked === true || String(g.checked).toLowerCase() === 'true'
                     }));
                     renderGroceryList();
+                }
+                if (Array.isArray(data.calendarEvents)) {
+                    privateCalEvents = data.calendarEvents.map(ev => {
+                        const d = new Date(ev.start);
+                        const now = new Date();
+                        const isToday = d.toDateString() === now.toDateString();
+                        const tmrw = new Date(now.getTime() + 86400000);
+                        const isTomorrow = d.toDateString() === tmrw.toDateString();
+                        const dayLabel = isToday ? 'Today' : (isTomorrow ? 'Tomorrow' : d.toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric' }));
+                        const timeLabel = ev.allDay ? 'All Day' : d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+                        return {
+                            id: ev.id,
+                            day: dayLabel,
+                            time: timeLabel,
+                            title: ev.title,
+                            startTs: d.getTime(),
+                            fromGoogle: true
+                        };
+                    });
+                    const badge = document.getElementById('cal-source-badge');
+                    if (badge) badge.classList.remove('hidden');
+                    renderScheduleList();
                 }
                 updateSyncBadge('Drive Synced');
             } catch (e) {}
@@ -1601,25 +1652,43 @@ function doPost(e) {
         }
 
         // ==================== WEEKLY SCHEDULE & GOOGLE CALENDAR ====================
+        function openCalendarModal() {
+            const input = document.getElementById('google-cal-url-input');
+            if (input) input.value = googleCalUrl;
+            openModal('modal-calendar-link');
+        }
+
+        async function refreshPrivateCalendar() {
+            if (!driveSyncUrl) {
+                showToast('Link your Google Drive Sheet in Options first!');
+                return;
+            }
+            await pullFromGoogleDriveSheet();
+            closeModal('modal-calendar-link');
+            showToast('Private Google Calendar synced!');
+        }
+
         function renderScheduleList() {
             const container = document.getElementById('native-schedule-wrapper');
             if (!container) return;
-            if (scheduleEvents.length === 0) {
-                container.innerHTML = `<p class="text-xs text-kitchen-muted italic py-4 text-center">No events scheduled. Tap "+ Event" or link Google Calendar.</p>`;
+            const combined = [...privateCalEvents, ...scheduleEvents];
+            if (combined.length === 0) {
+                container.innerHTML = `<p class="text-xs text-kitchen-muted italic py-4 text-center">No events scheduled. Tap "+ Event" or sync Private Cal.</p>`;
                 return;
             }
-            container.innerHTML = scheduleEvents.map(ev => `
-                <div class="p-3 rounded-xl bg-kitchen-bg border border-kitchen-border flex items-center justify-between gap-2 group">
+            container.innerHTML = combined.map(ev => `
+                <div class="p-3 rounded-xl bg-kitchen-bg border ${ev.fromGoogle ? 'border-emerald-500/30' : 'border-kitchen-border'} flex items-center justify-between gap-2 group">
                     <div>
                         <div class="flex items-center gap-2">
-                            <span class="text-[11px] font-bold px-2 py-0.5 rounded-md bg-kitchen-secondary/15 text-kitchen-secondary">${ev.day}</span>
+                            <span class="text-[11px] font-bold px-2 py-0.5 rounded-md ${ev.fromGoogle ? 'bg-emerald-500/15 text-emerald-400' : 'bg-kitchen-secondary/15 text-kitchen-secondary'}">${ev.day}</span>
                             <span class="text-xs font-semibold text-kitchen-muted">${ev.time}</span>
                         </div>
                         <div class="text-sm font-bold text-kitchen-text mt-1">${ev.title}</div>
                     </div>
-                    <button onclick="deleteScheduleEvent('${ev.id}')" class="text-kitchen-muted hover:text-red-400 opacity-50 group-hover:opacity-100 p-1">
-                        <i data-lucide="trash-2" class="w-4 h-4"></i>
-                    </button>
+                    ${ev.fromGoogle
+                        ? `<span class="text-[10px] font-semibold text-emerald-400/80 px-1.5">GCal</span>`
+                        : `<button onclick="deleteScheduleEvent('${ev.id}')" class="text-kitchen-muted hover:text-red-400 opacity-50 group-hover:opacity-100 p-1"><i data-lucide="trash-2" class="w-4 h-4"></i></button>`
+                    }
                 </div>
             `).join('');
             lucide.createIcons();
@@ -1657,7 +1726,8 @@ function doPost(e) {
             const embedWrap = document.getElementById('google-cal-embed-wrapper');
             const nativeWrap = document.getElementById('native-schedule-wrapper');
             const iframe = document.getElementById('google-cal-iframe');
-            if (url && url.startsWith('http')) {
+            // Only use iframe if user explicitly supplied a public /embed URL; keep native view for .ics secret links
+            if (url && url.includes('calendar.google.com/calendar/embed')) {
                 iframe.src = url;
                 embedWrap.classList.remove('hidden');
                 nativeWrap.classList.add('hidden');
@@ -1673,8 +1743,9 @@ function doPost(e) {
             googleCalUrl = url;
             applyGoogleCalendarUrl(url);
             await saveUserPreference({ googleCalUrl: url });
+            if (driveSyncUrl) await pullFromGoogleDriveSheet();
             closeModal('modal-calendar-link');
-            showToast('Google Calendar linked!');
+            showToast(url.endsWith('.ics') ? 'Secret iCal link saved!' : 'Calendar settings saved!');
         }
 
         async function unlinkGoogleCalendar() {
@@ -1842,6 +1913,8 @@ function doPost(e) {
             switchView,
             openModal,
             closeModal,
+            openCalendarModal,
+            refreshPrivateCalendar,
             openAskGeminiModal,
             fetchRecipeFromGemini,
             setGeminiSearchMode,
