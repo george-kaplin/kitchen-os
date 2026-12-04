@@ -677,6 +677,18 @@ function doPost(e) {
 }</textarea>
                 </div>
             </div>
+
+            <!-- 1-Click Transfer to iPad Pro -->
+            <div class="pt-3 border-t border-kitchen-border flex items-center justify-between gap-3">
+                <div>
+                    <div class="text-xs font-bold text-kitchen-text">Set up on computer?</div>
+                    <div class="text-[11px] text-kitchen-muted">Copy a magic link with your keys & theme to open on your iPad</div>
+                </div>
+                <button type="button" onclick="copyIpadSetupLink()" class="px-3.5 py-2 rounded-xl bg-kitchen-bg hover:bg-kitchen-border border border-kitchen-border text-xs font-bold text-kitchen-secondary flex items-center gap-1.5 shrink-0 transition">
+                    <i data-lucide="share" class="w-3.5 h-3.5"></i>
+                    <span>Copy iPad Link</span>
+                </button>
+            </div>
         </div>
     </div>
 
@@ -810,6 +822,7 @@ function doPost(e) {
         let currentTheme = 'synthwave';
         let customGeminiApiKey = '';
         let driveSyncUrl = '';
+        let googleCalUrl = '';
         let geminiSearchMode = 'builtin';
         let activeTimers = [];
         let wakeLockSentinel = null;
@@ -819,13 +832,46 @@ function doPost(e) {
         let auth = null;
         let currentUser = null;
         const appId = typeof __app_id !== 'undefined' ? __app_id : 'kitchen-os-default';
+        const LOCAL_PREFS_KEY = 'kitchenos_prefs_v1';
+
+        function loadLocalPreferences() {
+            // 1. Check if opened via an iPad Magic Setup Link (#setup=...)
+            try {
+                if (window.location.hash && window.location.hash.startsWith('#setup=')) {
+                    const encoded = window.location.hash.slice(7);
+                    const decoded = JSON.parse(decodeURIComponent(atob(encoded)));
+                    localStorage.setItem(LOCAL_PREFS_KEY, JSON.stringify(decoded));
+                    history.replaceState(null, '', window.location.pathname + window.location.search);
+                    setTimeout(() => showToast('Imported setup settings from computer!'), 400);
+                }
+            } catch (e) {}
+
+            // 2. Load saved preferences from browser localStorage
+            try {
+                const raw = localStorage.getItem(LOCAL_PREFS_KEY);
+                if (!raw) return;
+                const prefs = JSON.parse(raw);
+                if (prefs.theme) currentTheme = prefs.theme;
+                if (typeof prefs.apiKey === 'string') customGeminiApiKey = prefs.apiKey;
+                if (typeof prefs.driveSyncUrl === 'string') driveSyncUrl = prefs.driveSyncUrl;
+                if (typeof prefs.googleCalUrl === 'string') {
+                    googleCalUrl = prefs.googleCalUrl;
+                    applyGoogleCalendarUrl(googleCalUrl);
+                }
+            } catch (e) {}
+        }
 
         // ==================== INITIALIZATION & CLOUD SYNC ====================
         async function initApp() {
+            loadLocalPreferences();
             lucide.createIcons();
             startClock();
             setInterval(tickTimers, 1000);
             renderAll();
+
+            if (driveSyncUrl) {
+                pullFromGoogleDriveSheet();
+            }
 
             // Initialize Firebase if environment config is present
             try {
@@ -848,11 +894,11 @@ function doPost(e) {
                             attachFirestoreListeners();
                         }
                     });
-                } else {
+                } else if (!driveSyncUrl) {
                     updateSyncBadge('Local Mode');
                 }
             } catch (err) {
-                updateSyncBadge('Offline Ready');
+                if (!driveSyncUrl) updateSyncBadge('Offline Ready');
             }
         }
 
@@ -911,7 +957,8 @@ function doPost(e) {
                         }
                     }
                     if (typeof data.googleCalUrl === 'string') {
-                        applyGoogleCalendarUrl(data.googleCalUrl);
+                        googleCalUrl = data.googleCalUrl;
+                        applyGoogleCalendarUrl(googleCalUrl);
                     }
                     if (typeof data.driveSyncUrl === 'string' && data.driveSyncUrl !== driveSyncUrl) {
                         driveSyncUrl = data.driveSyncUrl;
@@ -926,9 +973,34 @@ function doPost(e) {
         }
 
         async function saveUserPreference(patch) {
+            try {
+                const existing = JSON.parse(localStorage.getItem(LOCAL_PREFS_KEY) || '{}');
+                localStorage.setItem(LOCAL_PREFS_KEY, JSON.stringify({ ...existing, ...patch }));
+            } catch (e) {}
+
             if (!db || !currentUser) return;
             const settingsDoc = doc(db, 'artifacts', appId, 'users', currentUser.uid, 'settings', 'preferences');
             await setDoc(settingsDoc, patch, { merge: true });
+        }
+
+        function copyIpadSetupLink() {
+            const payload = {
+                theme: currentTheme,
+                apiKey: customGeminiApiKey,
+                driveSyncUrl: driveSyncUrl,
+                googleCalUrl: googleCalUrl
+            };
+            const encoded = btoa(encodeURIComponent(JSON.stringify(payload)));
+            const baseUrl = window.location.origin + window.location.pathname;
+            const magicUrl = `${baseUrl}#setup=${encoded}`;
+
+            const ta = document.createElement('textarea');
+            ta.value = magicUrl;
+            document.body.appendChild(ta);
+            ta.select();
+            document.execCommand('copy');
+            document.body.removeChild(ta);
+            showToast('iPad Setup Link copied! Send it to your iPad & open in Safari.');
         }
 
         // ==================== THEME SKINS & OPTIONS ====================
@@ -1598,6 +1670,7 @@ function doPost(e) {
 
         async function saveGoogleCalendarUrl() {
             const url = document.getElementById('google-cal-url-input').value.trim();
+            googleCalUrl = url;
             applyGoogleCalendarUrl(url);
             await saveUserPreference({ googleCalUrl: url });
             closeModal('modal-calendar-link');
@@ -1605,6 +1678,7 @@ function doPost(e) {
         }
 
         async function unlinkGoogleCalendar() {
+            googleCalUrl = '';
             applyGoogleCalendarUrl('');
             await saveUserPreference({ googleCalUrl: '' });
         }
@@ -1800,7 +1874,8 @@ function doPost(e) {
             saveCustomApiKey,
             toggleDriveScriptBox,
             copyDriveAppsScript,
-            saveDriveSyncUrl
+            saveDriveSyncUrl,
+            copyIpadSetupLink
         });
 
         window.addEventListener('DOMContentLoaded', initApp);
